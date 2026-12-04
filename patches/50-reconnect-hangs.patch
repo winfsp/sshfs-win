@@ -1,0 +1,117 @@
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -218,6 +218,8 @@
+ 	int rfd;
+ 	int wfd;
+ 	pid_t ssh_pid;
++	int connecting;
++	time_t connect_failed;
+ 	int connver;
+ 	int req_count;
+ 	int dir_count;
+@@ -343,6 +345,7 @@
+ 	int foreground;
+ 	int reconnect;
+ 	unsigned reply_timeout;
++	unsigned reconnect_delay;
+ 	int delay_connect;
+ 	int passive;
+ 	char *host;
+@@ -509,6 +512,7 @@
+ 	SSHFS_OPT("direct_io",  direct_io, 1),
+ 	SSHFS_OPT("max_conns=%u",  max_conns, 1),
+ 	SSHFS_OPT("reply_timeout=%u", reply_timeout, 0),
++	SSHFS_OPT("reconnect_delay=%u", reconnect_delay, 0),
+ 
+ 	SSHFS_OPT("-h",		show_help, 1),
+ 	SSHFS_OPT("--help",	show_help, 1),
+@@ -1384,6 +1388,11 @@
+  * (and Explorer with it), because sshfs only notices a dead connection
+  * when ssh closes its end of the socket pair.
+  *
++ * While the connection is being set up (conn->connecting) the timeout
++ * applies even with no requests pending: the very first connect, made from
++ * sshfs_init(), has none, and an ssh stuck in key exchange would otherwise
++ * hang the mount forever.
++ *
+  * req_count is read without sshfs.lock, since that lock is held while a
+  * reconnect runs sftp_init.
+  */
+@@ -1406,7 +1415,8 @@
+ 			perror("poll");
+ 			return -1;
+ 		}
+-		if (__atomic_load_n(&conn->req_count, __ATOMIC_RELAXED) == 0) {
++		if (!__atomic_load_n(&conn->connecting, __ATOMIC_RELAXED) &&
++		    __atomic_load_n(&conn->req_count, __ATOMIC_RELAXED) == 0) {
+ 			start = monotonic_seconds();
+ 			continue;
+ 		}
+@@ -1516,7 +1526,16 @@
+ 	else {
+ 		if (req->end_func)
+ 			req->end_func(req);
+-		request_free(req);
++		/*
++		 * Not request_free(): process_requests() already holds
++		 * sshfs.lock, and request_free() would lock it again. That
++		 * deadlocked sshfs (and Explorer) whenever a connection died
++		 * with a READ, WRITE or fire-and-forget CLOSE outstanding.
++		 */
++		req->conn->req_count--;
++		buf_free(&req->reply);
++		sem_destroy(&req->ready);
++		g_free(req);
+ 	}
+ 	return TRUE;
+ }
+@@ -1969,13 +1988,19 @@
+ 		err = connect_to(conn, sshfs.host, sshfs.directport);
+ 	else
+ 		err = start_ssh(conn);
+-	if (!err)
++	if (!err) {
++		__atomic_store_n(&conn->connecting, 1, __ATOMIC_RELAXED);
+ 		err = sftp_init(conn);
++		__atomic_store_n(&conn->connecting, 0, __ATOMIC_RELAXED);
++	}
+ 
+-	if (err)
++	if (err) {
+ 		close_conn(conn);
+-	else
++		conn->connect_failed = monotonic_seconds();
++	} else {
+ 		sshfs.num_connect++;
++		conn->connect_failed = 0;
++	}
+ 
+ 	return err;
+ }
+@@ -1991,6 +2016,17 @@
+ 		return 0;
+ 
+ 	if (conn->rfd == -1) {
++		/*
++		 * Every request on a dead connection tries to reconnect, one
++		 * after the other, since this runs under sshfs.lock. With the
++		 * host unreachable each try takes ConnectTimeout or longer, and
++		 * Explorer, which fires dozens of requests at once, appears to
++		 * hang for minutes. Fail fast for a while after a failed try.
++		 */
++		if (sshfs.reconnect_delay && conn->connect_failed &&
++		    monotonic_seconds() - conn->connect_failed <
++		    (time_t) sshfs.reconnect_delay)
++			return -EIO;
+ 		err = connect_remote(conn);
+ 		if (err)
+ 			return -EIO;
+@@ -3731,6 +3767,8 @@
+ "    -o reply_timeout=N     drop the connection if the server sends nothing\n"
+ "                           for N seconds while requests are pending\n"
+ "                           (default: 0, disabled)\n"
++"    -o reconnect_delay=N   after a failed connect, fail requests at once\n"
++"                           for N seconds instead of retrying (default: 0)\n"
+ "    -o delay_connect       delay connection to server\n"
+ "    -o sshfs_sync          synchronous writes\n"
+ "    -o no_readahead        synchronous reads (no speculative readahead)\n"

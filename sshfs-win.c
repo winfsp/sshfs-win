@@ -201,6 +201,7 @@ static int do_svc(int argc, char *argv[])
     "-oServerAliveCountMax=3",          \
     "-oConnectTimeout=10",              \
     "-oreply_timeout=60",               \
+    "-oreconnect_delay=5",              \
     "-oreconnect"
 
     if (3 > argc || 200 < argc)
