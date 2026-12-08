@@ -27,8 +27,8 @@ index ff40c81..5c8d4b8 100644
 +	if (sshfs.password_stdout)
 +	{
 +		puts(0 == res ? "OK" : "KO");
-+		fclose(stdout);
-+		//stdout = freopen("/dev/null", "w", stdout);
++		/* Keep fd 1 open: a reconnect PTY must not reuse it. */
++		stdout = freopen("/dev/null", "w", stdout);
 +	}
 +
  	return res;
