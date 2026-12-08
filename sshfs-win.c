@@ -201,6 +201,7 @@ static int do_svc(int argc, char *argv[])
     char idmap[64], authmeth[64 + 1024], volpfx[256], portopt[256], remote[256];
     char escaped[1024];
     char *cls, *locuser, *locuser_nodom, *userhost, *port, *root, *path, *p;
+    int optind = 3;
 
     snprintf(volpfx, sizeof volpfx, "--VolumePrefix=%s", argv[1]);
 
@@ -258,7 +259,7 @@ static int do_svc(int argc, char *argv[])
     /* get local user name */
     if (0 == locuser)
     {
-        if (3 >= argc)
+        if (3 >= argc || '-' == argv[3][0])
         {
             p = userhost;
             while (*p && '@' != *p)
@@ -272,6 +273,7 @@ static int do_svc(int argc, char *argv[])
         else
         {
             locuser = argv[3];
+            optind = 4;
             /* the Cygwin runtime does not remove double quotes around args with non-ASCII chars */
             if (locuser[0] == '"')
             {
@@ -334,8 +336,8 @@ static int do_svc(int argc, char *argv[])
         }
     }
 
-    if (4 <= argc)
-        concat_argv(sshfs_argv, argv + 4);
+    if (optind < argc)
+        concat_argv(sshfs_argv, argv + optind);
 
     fixenv_and_execv(sshfs, sshfs_argv);
     return 1;
