@@ -2,4 +2,8 @@ module github.com/winfsp/sshfs-win
 
 go 1.26.0
 
-require golang.org/x/sys v0.51.0
+require (
+	github.com/kevinburke/ssh_config v1.6.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/sys v0.51.0
+)
