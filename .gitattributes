@@ -1,0 +1,2 @@
+# The build applies these with patch --binary, which fails on CRLF.
+*.patch text eol=lf
