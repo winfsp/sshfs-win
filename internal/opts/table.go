@@ -1,6 +1,7 @@
 package opts
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/winfsp/sshfs-win/internal/pathconv"
@@ -97,6 +98,15 @@ var sshfsTable = map[string]*entry{
 		default:
 			return usageErrorf("option '%s': invalid value '%s'", name, v)
 		}
+		return nil
+	}),
+	"sshfs_win_home": valueOpt(func(p *parser, name, v string) error {
+		// Never fall back to the process's home because of a bad value:
+		// this option also restricts which files may be used.
+		if !filepath.IsAbs(v) {
+			return usageErrorf("option '%s': '%s' is not an absolute path", name, v)
+		}
+		p.cfg.HomeDir = v
 		return nil
 	}),
 	"sshfs_win_default_user": valueOpt(func(p *parser, name, v string) error {

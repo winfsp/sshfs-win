@@ -200,17 +200,17 @@ func BuildArgs(argv []string, env Env) ([]string, error) {
 	}
 
 	if v, ok := env.RegDWORD(cls, "Credentials"); ok && v == 1 {
-		args = append(args, "-opassword_stdin,password_stdout")
+		// No keys: a wrong password must not be reported as OK because a
+		// key was accepted, and trying keys first could use up the
+		// server's MaxAuthTries.
+		args = append(args, "-opassword_stdin,password_stdout",
+			"-oPreferredAuthentications="+escape("keyboard-interactive,password"))
 	} else {
 		args = append(args, "-oPreferredAuthentications=publickey")
-		if found {
-			for _, k := range []string{"id_rsa", "id_ecdsa", "id_ed25519"} {
-				args = append(args, "-oIdentityFile="+escape(joinPath(user.Home, `.ssh\`+k)))
-			}
-		}
 	}
 
 	if found {
+		args = append(args, "-osshfs_win_home="+escape(user.Home))
 		args = append(args, "-oUserKnownHostsFile="+escape(joinPath(user.Home, `.ssh\known_hosts`)))
 		if cfgFile := joinPath(user.Home, `.ssh\config`); env.FileExists != nil && env.FileExists(cfgFile) {
 			args = append(args, "-F", cfgFile)

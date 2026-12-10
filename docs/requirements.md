@@ -47,7 +47,7 @@ SSHFS-Win 目前由四個部分組成：
 - **FR-4 cmd 模式**：`sshfs-win.exe cmd ARGS...` 的行為等同 `sshfs.exe ARGS...`。
 - **FR-22 sshfs.exe 命令列**：提供 `sshfs.exe`，語法為 `sshfs [user@]host:[dir] mountpoint [options]`。
   - `host:` 代表遠端家目錄，`host:dir` 相對於家目錄，`host:/dir` 為絕對路徑；支援 `[IPv6]:dir`。
-  - `mountpoint` 接受 `X:`、`*`（自動選磁碟機代號）、`\\.\X:`、空目錄路徑。
+  - `mountpoint` 接受 `X:`、`*`（自動選磁碟機代號）、`\\.\X:`（Mount Manager 掛載，原樣交給 WinFsp；預期需要系統管理員權限，未實測）、空目錄路徑。
   - 旗標：`-o opt[,opt...]`、`-p PORT`、`-F ssh設定檔`、`-C`、`-f`、`-s`、`-d`、`-v`、`-h`/`--help`、`-V`/`--version`、`--VolumePrefix=...`。
   - 選項中的 Cygwin 風格路徑要能用：`/cygdrive/c/...` 視為 `C:\...`，`/dev/null` 視為空裝置，`~` 視為使用者家目錄，`C:/...` 與 `C:\...` 皆可。
 

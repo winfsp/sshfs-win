@@ -11,6 +11,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"github.com/winfsp/sshfs-win/internal/confine"
 )
 
 // SystemEnv returns the Env used by sshfs-win.exe.
@@ -19,8 +21,9 @@ func SystemEnv() Env {
 		RegDWORD:   RegDWORD,
 		LookupUser: LookupUser,
 		FileExists: func(p string) bool {
-			st, err := os.Stat(p)
-			return err == nil && st.Mode().IsRegular()
+			// p is <Home>\.ssh\config. The user controls what is in Home,
+			// so do not let it lead anywhere else.
+			return confine.Exists(filepath.Dir(filepath.Dir(p)), p)
 		},
 		InstallDir: installDir(),
 	}

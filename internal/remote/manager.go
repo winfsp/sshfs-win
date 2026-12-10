@@ -60,6 +60,10 @@ type Manager struct {
 	dial DialFunc
 	o    Options
 
+	// cancelled by Close, so that it also ends a connection attempt
+	ctx    context.Context
+	cancel context.CancelFunc
+
 	mu       sync.Mutex // held while connecting
 	lastFail time.Time  // guarded by mu
 	everUp   atomic.Bool
@@ -82,7 +86,9 @@ func NewManager(dial DialFunc, o Options) *Manager {
 	if o.ServerAliveCountMax <= 0 {
 		o.ServerAliveCountMax = 3
 	}
-	return &Manager{dial: dial, o: o}
+	m := &Manager{dial: dial, o: o}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
+	return m
 }
 
 func (m *Manager) logf(format string, a ...any) {
@@ -109,6 +115,9 @@ func (m *Manager) OnLost(f func()) {
 
 // Gen returns the current connection generation.
 func (m *Manager) Gen() uint64 { return m.gen.Load() }
+
+// EverConnected reports whether there has been a connection yet.
+func (m *Manager) EverConnected() bool { return m.everUp.Load() }
 
 // Connect establishes the first connection.
 func (m *Manager) Connect() error {
@@ -141,9 +150,11 @@ func (m *Manager) Do(fn func(c *sftp.Client, gen uint64) error) error {
 	return err
 }
 
-// Close drops the connection for good.
+// Close drops the connection for good. Waiting operations, including those
+// that wait for a connection attempt, return errors.
 func (m *Manager) Close() {
 	m.closed.Store(true)
+	m.cancel()
 	if c := m.cur.Load(); c != nil {
 		m.invalidate(c, nil)
 	}
@@ -211,7 +222,7 @@ func (m *Manager) connectLocked() (*conn, error) {
 }
 
 func (m *Manager) connect() (*conn, error) {
-	ctx := context.Background()
+	ctx := m.ctx
 	if m.o.ConnectTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, m.o.ConnectTimeout)
@@ -260,6 +271,10 @@ func (m *Manager) connect() (*conn, error) {
 	c.gen = m.gen.Add(1)
 	m.cur.Store(c)
 	m.everUp.Store(true)
+	if m.closed.Load() { // Close may have missed this connection
+		m.invalidate(c, nil)
+		return nil, ErrDisconnected
+	}
 	m.logf("connected (generation %d)", c.gen)
 
 	go func() {

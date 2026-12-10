@@ -42,6 +42,8 @@ cgofuse 在找不到 WinFsp 時是 panic（`cgofuse: cannot find winfsp`），�
 
 cgofuse 在 Windows 上不攔截訊號，由 WinFsp 的 `fuse_main_real` 安裝主控台 Ctrl 處理常式。`app.Run` 另外用 `os/signal` 接 `os.Interrupt` 與 `SIGTERM`，收到時呼叫 `host.Unmount()` 作為備援。
 
+> 註（修訂 6）：這個備援對 Ctrl-C 與 Ctrl-Break 不生效。WinFsp 的處理常式較晚註冊、先被呼叫並回傳 TRUE，Go 的 `os/signal` 收不到事件。實際做法見 C-20。
+
 ### C-6 「接受但不作用」清單的補充（修改 3.2 節）
 
 下列選項加入 `ignored`，避免它們被轉交給 WinFsp-FUSE 而使掛載失敗：
@@ -122,9 +124,51 @@ HostName string // -oHostName
 ### 已知限制（交由 tester 評估是否構成 bug）
 
 - 連線在 `ReadAt` 進行中斷掉時，pkg/sftp 可能把失敗回報為 `io.EOF`，`Read` 會把它當成正常短讀。
-- `Unlink` 使用 `sftp.Remove`，對目錄會退而刪除目錄。
+- `Unlink` 使用 `sftp.Remove`，對目錄會退而刪除目錄。（BUG-4，已修正：先以 Lstat 判斷，目錄回 EISDIR。）
 - svc 模式下，`~/.ssh/config` 的 `Include` 會相對於 LocalSystem 的家目錄解析。
 - `Readdir` 對 `.` 與 `..` 不帶屬性，WinFsp 會另外查詢。
+
+## 修訂 5
+
+C-16 svc 模式的家目錄（修改 3.2、3.4、3.5、4.1 節）
+- BuildArgs 不再傳三個預設 IdentityFile，改傳內部選項 `-osshfs_win_home=<Home>`（只在查得到使用者時，值照常跳脫）。opts.Config 增加 `HomeDir string`。
+- app.Run 把有效家目錄定為 `cfg.HomeDir`，空的才用行程的家目錄；Resolve 的 home 與設定檔中 `~` 的展開都用它。優先順序維持命令列 → 設定檔 → Home\.ssh 三個預設金鑰，預設金鑰不存在時不警告。
+
+C-17 svc 模式以 LocalSystem 執行時的讀寫範圍（補充 NFR-3、FR-6）
+- 原因：行程以 LocalSystem 執行，而設定檔與 .ssh 目錄由一般使用者控制。使用者可用 `IdentityFile C:\Users\<別人>\.ssh\id_rsa`，或在自己的 .ssh 放 junction／symlink，讓行程替他讀別人的私鑰，或以 SYSTEM 身分寫到別處。
+- 規則：HomeDir 非空時，ssh 設定檔、私鑰、known_hosts 的最終路徑都必須在 HomeDir 之下。做法是先開檔，再對該 handle 取 GetFinalPathNameByHandle，與 HomeDir 的最終路徑比對（不分大小寫、以路徑分隔字元為界），之後只用同一個 handle 讀寫，不重新以路徑開檔。新建 known_hosts 或目錄前，先用同樣方式檢查已存在的最近上層目錄，建立後、寫入前再檢查 handle。
+- 命令列明確給的 IdentityFile、UserKnownHostsFile（管理員寫在登錄 CommandLine 的額外選項）不受限；BuildArgs 自己產生的 -F 與 known_hosts 要受限。
+- 違反時：私鑰略過並警告 `sshfs: <路徑>: outside the user's profile, ignored`；設定檔同樣警告並當作沒有；known_hosts 拒絕連線。設定檔的 Include 在此模式下不得讀取 HomeDir 以外的檔案，套件做不到就停用 Include 並警告。
+
+## 修訂 6
+
+### C-18 svc 密碼模式不試金鑰（修改 3.5 節認證順序）
+
+Credentials=1 時，BuildArgs 另外加上 `-oPreferredAuthentications=keyboard-interactive\,password`。否則使用者打錯密碼但金鑰被接受時會回報 OK，而且先試金鑰可能用完伺服器的 MaxAuthTries。後面的額外選項（登錄的 CommandLine）仍可覆寫。要用金鑰時改用 `sshfs.k` 系列服務。
+
+### C-19 C-17 的實作比原規則嚴格（補充 C-17）
+
+- 在 HomeDir 內以 `os.Root` 逐層開檔，不跟隨任何離開 HomeDir 的連結；開檔後仍以 GetFinalPathNameByHandle 複查。理由：光是開啟 UNC 路徑，就會讓 LocalSystem 向使用者指定的伺服器認證。
+- 副作用：junction 與絕對路徑的 symlink，即使目標在 HomeDir 之內也一律拒絕。
+- 設定檔的 Include 在此模式下停用並警告。
+- 管理員在額外選項中給的 `-F` 也受限。
+- knownhosts 套件只接受檔名，所以把已檢查過的 known_hosts 內容寫到暫存副本再讀。副本放在 `%TEMP%` 下名稱隨機的新目錄，目錄的 DACL 不繼承，只允許本行程的帳號存取；目錄若已存在就失敗。檔案在使用期間保持開啟，用完即刪除檔案與目錄。不直接用 `os.CreateTemp`，是因為 LocalSystem 的暫存目錄在部分 Windows 版本是一般使用者可寫的 `C:\Windows\Temp`。
+
+### C-20 停止時先關閉連線（修改 4.1 節與 C-5）
+
+WinFsp 卸載時會等待所有進行中的檔案操作，伺服器沒有回應時就停不下來，所以要先關閉連線。
+
+- `sshfs.FS.OnInit`：檔案系統初始化時呼叫的函式。`app.Run` 用它註冊自己的主控台 Ctrl 處理常式，收到事件時呼叫 `Manager.Close`，並回傳 FALSE，讓 WinFsp 接著處理卸載。
+- WinFsp 註冊處理常式的時間點沒有通知，而後註冊的先被呼叫，所以在 OnInit 之後約 0.1、1.1、6.1 秒（每次間隔 0.1、1、5 秒）重複註冊。是否足夠以 tester 的實測為準。
+- `Manager.Close` 會取消進行中的撥號，並關閉現有連線。
+
+### C-21 delay_connect 掛載時伺服器離線（補充 C-15）
+
+WinFsp-FUSE 掛載時會查詢根目錄（statfs、getattr），失敗就掛載失敗。
+
+- `sshfs.Options.DelayConnect`：由 `app.Run` 從設定傳入。
+- `Manager.EverConnected`：回報是否曾經連上過。
+- 帶 `delay_connect` 且從未連上時，根目錄的這些查詢直接回預設值，不連線。
 
 ## 環境記錄
 

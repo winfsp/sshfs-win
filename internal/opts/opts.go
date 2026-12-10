@@ -46,6 +46,7 @@ type Config struct {
 	Port        int    // 0 = not specified
 	RemoteDir   string // "" = home directory; relative or absolute
 	DefaultUser string // internal option sshfs_win_default_user, lowest priority
+	HomeDir     string // internal option sshfs_win_home; "" = the process's home
 	Mountpoint  string
 
 	// ssh

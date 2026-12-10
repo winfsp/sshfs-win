@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/winfsp/sshfs-win/internal/confine"
 	"github.com/winfsp/sshfs-win/internal/opts"
 	"github.com/winfsp/sshfs-win/internal/pathconv"
 )
@@ -36,7 +37,13 @@ func hostKeySetup(p Params, addr string) (ssh.HostKeyCallback, []string, error) 
 	}
 
 	var known ssh.HostKeyCallback
-	if st, err := os.Stat(p.KnownHostsFile); err == nil && st.Size() > 0 {
+	if p.ConfineKnownHosts {
+		var err error
+		known, err = confinedKnownHosts(p.HomeDir, p.KnownHostsFile)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cannot read %s: %w", p.KnownHostsFile, err)
+		}
+	} else if st, err := os.Stat(p.KnownHostsFile); err == nil && st.Size() > 0 {
 		known, err = knownhosts.New(p.KnownHostsFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("cannot read %s: %w", p.KnownHostsFile, err)
@@ -50,6 +57,10 @@ func hostKeySetup(p Params, addr string) (ssh.HostKeyCallback, []string, error) 
 	}
 
 	file, mode, warnf := p.KnownHostsFile, p.HostKey, p.Warnf
+	home := ""
+	if p.ConfineKnownHosts {
+		home = p.HomeDir
+	}
 	cb := func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		if known != nil {
 			err := known(hostname, remote, key)
@@ -71,7 +82,11 @@ func hostKeySetup(p Params, addr string) (ssh.HostKeyCallback, []string, error) 
 		if mode == opts.HostKeyYes {
 			return ErrHostKeyUnknown
 		}
-		if err := appendKnownHost(file, hostname, key); err != nil && warnf != nil {
+		err := appendKnownHost(home, file, hostname, key)
+		if errors.Is(err, confine.ErrOutside) {
+			return fmt.Errorf("%s: %w", file, err)
+		}
+		if err != nil && warnf != nil {
 			warnf("cannot add the host key to %s: %v", file, err)
 		}
 		return nil
@@ -117,11 +132,39 @@ func knownKeyAlgorithms(known ssh.HostKeyCallback, addr string) []string {
 	return out
 }
 
-func appendKnownHost(file, hostname string, key ssh.PublicKey) error {
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		return err
+// confinedKnownHosts loads a known_hosts file that must be inside home. nil
+// if there is none.
+func confinedKnownHosts(home, file string) (ssh.HostKeyCallback, error) {
+	data, err := confine.ReadFile(home, file)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(data) == 0) {
+		return nil, nil
 	}
-	f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	// Package knownhosts only reads files by name, and opening the user's
+	// file by name again would defeat the check. Give it a private copy.
+	tmp, remove, err := confine.PrivateCopy(data)
+	if err != nil {
+		return nil, err
+	}
+	defer remove()
+	return knownhosts.New(tmp)
+}
+
+// appendKnownHost records a host key. If home is not empty, file must be
+// inside it.
+func appendKnownHost(home, file, hostname string, key ssh.PublicKey) error {
+	var f *os.File
+	var err error
+	if home != "" {
+		f, err = confine.OpenAppend(home, file)
+	} else {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			return err
+		}
+		f, err = os.OpenFile(file, os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
+	}
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/winfsp/sshfs-win/internal/confine"
 	"github.com/winfsp/sshfs-win/internal/opts"
 )
 
@@ -26,6 +27,9 @@ type Params struct {
 	IdentityFiles                    []string
 	ExplicitKeys                     bool // IdentityFiles were given by the user
 	KnownHostsFile                   string
+	HomeDir                          string // svc mode: the local user's profile
+	ConfineKeys                      bool   // IdentityFiles must be inside HomeDir
+	ConfineKnownHosts                bool   // KnownHostsFile must be inside HomeDir
 	HostKey                          opts.HostKeyMode
 	Methods                          []string // tried in order
 	Ciphers, MACs, Kex, HostKeyAlgos []string
@@ -207,10 +211,20 @@ func authMethods(p *Params) []ssh.AuthMethod {
 func loadSigners(p *Params) []ssh.Signer {
 	var signers []ssh.Signer
 	for _, file := range p.IdentityFiles {
-		data, err := os.ReadFile(file)
+		var data []byte
+		var err error
+		if p.ConfineKeys {
+			data, err = confine.ReadFile(p.HomeDir, file)
+		} else {
+			data, err = os.ReadFile(file)
+		}
+		if errors.Is(err, confine.ErrOutside) {
+			p.warnf("%s: outside the user's profile, ignored", file)
+			continue
+		}
 		if err != nil {
 			if p.ExplicitKeys {
-				p.warnf("%s: identity file not accessible: %v", file, errors.Unwrap(err))
+				p.warnf("%s: identity file not accessible: %v", file, err)
 			} else {
 				p.logf("%s: %v", file, err)
 			}

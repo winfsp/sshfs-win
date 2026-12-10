@@ -34,12 +34,12 @@
     </a>
 </p>
 
-SSHFS-Win is a minimal port of [SSHFS](https://github.com/libfuse/sshfs) to Windows. Under the hood it uses [Cygwin](https://cygwin.com) for the POSIX environment and [WinFsp](https://github.com/billziss-gh/winfsp) for the FUSE functionality.
+SSHFS-Win is an implementation of [SSHFS](https://github.com/libfuse/sshfs) for Windows. It is written in Go, has its own SSH and SFTP client, and uses [WinFsp](https://github.com/billziss-gh/winfsp) for the file system functionality. It needs neither Cygwin nor an external `ssh.exe`.
 
 ## Installation
 
 - Install the latest version of [WinFsp](https://github.com/billziss-gh/winfsp/releases/latest).
-- Install the latest version of [SSHFS-Win](https://github.com/billziss-gh/sshfs-win/releases). Choose the x64 or x86 installer according to your computer's architecture.
+- Install the latest version of [SSHFS-Win](https://github.com/billziss-gh/sshfs-win/releases). This version supports x64 only.
 
 Both can also be easily installed with [WinGet](https://github.com/microsoft/winget-cli):
 
@@ -116,8 +116,8 @@ The complete UNC syntax is as follows:
 - `PATH` is the remote path. This is interpreted as follows:
     - The `sshfs` prefix maps to `HOST:~REMUSER/PATH` on the SSHFS host (i.e. relative to `REMUSER`'s home directory).
     - The `sshfs.r` prefix maps to `HOST:/PATH` on the SSHFS host (i.e. relative to the `HOST`'s root directory).
-    - The `sshfs.k` prefix maps to `HOST:~REMUSER/PATH` and uses the ssh key in `%USERPROFILE%/.ssh/id_rsa` (where `%USERPROFILE%` is the home directory of the local Windows user). To specify a different specific key, define an alias of the HOST with the specific private ssh key you want to use in the ssh config. BEWARE: only keys without a pass phrase are supported.
-    - The `sshfs.kr` prefix maps to `HOST:/PATH` and uses the ssh key in `%USERPROFILE%/.ssh/id_rsa`. To specify a different specific key, define an alias of the HOST with the specific private ssh key you want to use in the ssh config. BEWARE: only keys without a pass phrase are supported.
+    - The `sshfs.k` prefix maps to `HOST:~REMUSER/PATH` and uses the ssh keys `id_rsa`, `id_ecdsa` and `id_ed25519` in `%USERPROFILE%/.ssh` (where `%USERPROFILE%` is the home directory of the local Windows user). BEWARE: only keys without a pass phrase are supported.
+    - The `sshfs.kr` prefix maps to `HOST:/PATH` and uses the ssh keys `id_rsa`, `id_ecdsa` and `id_ed25519` in `%USERPROFILE%/.ssh`. BEWARE: only keys without a pass phrase are supported.
 - `LOCUSER` is the local Windows user (optional; `USERNAME` or `DOMAIN+USERNAME` format).
     - Please note that this functionality is rarely necessary with latest versions of WinFsp.
     - `LOCUSER` must name the Windows user that requests the mount; a mount that names a different local user is refused. (The file system runs as LocalSystem and reads `LOCUSER`'s private key, so allowing any value would let one local user authenticate with another user's key.)
@@ -127,6 +127,29 @@ The complete UNC syntax is as follows:
 SSHFS-Win verifies the SSH host key of the server. On the first connection to a host the key is accepted and recorded in `%USERPROFILE%\.ssh\known_hosts` of the local Windows user (or in `etc\known_hosts` in the SSHFS-Win installation directory if the local user cannot be determined). On later connections the mount is refused if the host key has changed, which protects the password or key exchange against man-in-the-middle attacks.
 
 If the host key legitimately changes (for example after reinstalling the server), remove the old entry, e.g. `ssh-keygen -R "[HOST]:PORT"` (or `ssh-keygen -R HOST` for port 22), and mount again.
+
+### SSH configuration file
+
+SSHFS-Win reads `~/.ssh/config` of the local Windows user (or the file given with `-F`), so `HOST` may be an alias defined there. These keywords are used; all others are ignored:
+
+- `Host`
+- `HostName`
+- `User`
+- `Port`
+- `IdentityFile`
+
+Command line options take precedence over the file. The default keys are only used if neither specifies `IdentityFile`.
+
+For mapped network drives the file, the private keys it names and `known_hosts` must be inside the profile directory of the local Windows user, because the file system runs as LocalSystem. Links (junctions and symbolic links) must not lead out of the profile, and junctions and absolute symbolic links are never followed. `Include` is ignored.
+
+If the file cannot be parsed, SSHFS-Win prints a warning and ignores the whole file. This includes `Match` blocks with criteria that are not supported, such as `Match exec`.
+
+### Not supported
+
+- Private keys with a pass phrase.
+- ssh-agent (including the Windows OpenSSH agent and Pageant).
+- `ProxyJump`, `ProxyCommand`, `directport`, `slave`, `passive` and SSH protocol 1. Using these options is an error. See [Using Jump Hosts](#using-jump-hosts) for an alternative.
+- Compression, multiple connections (`max_conns`), `idmap=file` and an external `ssh_command`. These options are accepted with a warning but have no effect.
 
 ## GUI front ends
 
@@ -201,7 +224,7 @@ sshfs-win itself does not currently support ssh tunneling, but something similar
 
 It is possible to use the `sshfs-win.exe` and `sshfs.exe` programs directly for advanced usage scenarios. Both programs can be found in the `bin` subdirectory of the `SSHFS-Win` installation (usually `\Program Files\SSHFS-Win\bin`).
 
-The `sshfs-win.exe` program is useful to launch `sshfs.exe` from a `cmd.exe` prompt (`sshfs-win cmd`) or to launch `sshfs.exe` under the control of the [WinFsp Launcher](https://github.com/billziss-gh/winfsp/wiki/WinFsp-Service-Architecture) (`sshfs-win svc`). The `sshfs-win.exe` program **SHOULD NOT** be used from Cygwin. The `sshfs-win.exe` program has the following usage:
+The `sshfs-win.exe` program is useful to launch `sshfs.exe` from a `cmd.exe` prompt (`sshfs-win cmd`) or to run it under the control of the [WinFsp Launcher](https://github.com/billziss-gh/winfsp/wiki/WinFsp-Service-Architecture) (`sshfs-win svc`). The `sshfs-win.exe` program has the following usage:
 
 ```
 usage: sshfs-win cmd SSHFS_COMMAND_LINE
@@ -223,12 +246,7 @@ usage: sshfs-win svc PREFIX X: [LOCUSER] [SSHFS_OPTIONS]
     SSHFS_OPTIONS       additional options to pass to SSHFS
 ```
 
-The `sshfs.exe` program can be used with an existing Cygwin installation, but it requires prior installation of FUSE for Cygwin on that Cygwin installation. FUSE for Cygwin is included with WinFsp and can be installed on a Cygwin installation by executing the command:
-
-```
-$ sh "$(cat /proc/registry32/HKEY_LOCAL_MACHINE/SOFTWARE/WinFsp/InstallDir | tr -d '\0')"/opt/cygfuse/install.sh
-FUSE for Cygwin installed.
-```
+The `sshfs.exe` program has a command line compatible with upstream SSHFS (`sshfs [user@]host:[dir] mountpoint [options]`). Use `sshfs -h` for a list of options.
 
 ## Passing options to sshfs for mapped network drives
 
@@ -248,48 +266,42 @@ Map network drive or "net use": Use the provided "GroupReadWrite.reg" registry p
 
 ## Project Organization
 
-This is a simple project:
-
-- `sshfs` is a submodule pointing to the original SSHFS project.
-- `sshfs-win.c` is a simple wrapper around the sshfs program that is used to implement the "Map Network Drive" functionality.
-- `sshfs-win.wxs` is a the Wix file that describes the SSHFS-Win installer.
-- `patches` is a directory with a couple of simple patches over SSHFS.
-- `Makefile` drives the overall process of building SSHFS-Win and packaging it into an MSI.
+- `cmd/sshfs` is the `sshfs.exe` program.
+- `cmd/sshfs-win` is the `sshfs-win.exe` program, which implements the "Map Network Drive" functionality.
+- `internal/app` is the main program shared by both.
+- `internal/opts` parses the sshfs command line, and `internal/pathconv` converts Cygwin style paths in it.
+- `internal/svc` converts UNC paths from the WinFsp Launcher to sshfs arguments.
+- `internal/sshconn` connects to the server: authentication, host keys and the ssh configuration file.
+- `internal/remote` manages the connection: keep-alive, timeouts and reconnecting.
+- `internal/sshfs` is the file system.
+- `sshfs-win.wxs` is the WiX file that describes the SSHFS-Win installer.
+- `build.ps1` builds the programs and packages them into an MSI.
 
 ## Building
 
-In order to build SSHFS-Win you will need Cygwin and the following Cygwin packages:
+In order to build SSHFS-Win you will need:
 
-- gcc-core
-- git
-- libglib2.0-devel
-- make
-- meson
-- patch
+- [Go](https://go.dev) 1.26 or later.
+- [WiX toolset](http://wixtoolset.org) v3, to build the MSI installer (optional).
 
-You will also need:
+To build, issue the following from the sshfs-win repository:
 
-- FUSE for Cygwin. It is included with WinFsp and can be installed on a Cygwin installation by executing the command:
+```
+powershell -ExecutionPolicy Bypass -File build.ps1
+```
 
-    ```
-    $ sh "$(cat /proc/registry32/HKEY_LOCAL_MACHINE/SOFTWARE/WinFsp/InstallDir | tr -d '\0')"/opt/cygfuse/install.sh
-    FUSE for Cygwin installed.
-    ```
-- [Wix toolset](http://wixtoolset.org). This is a native Windows package that is used to build the SSHFS-Win MSI installer.
+The programs are placed in `.build\x64-go\root\bin` and the installer in `.build\x64\dist`. WiX is found using the `-WixDir` parameter, the `WIX` environment variable or the `PATH`, in this order; without it the installer is not built.
 
-To build:
-
-- Open a Cygwin prompt.
-- Change directory to the sshfs-win repository.
-- Issue `make`.
-- The sshfs-win repository includes the upstream SSHFS project as a submodule; if you have not already done so, you must initialize it with `git submodule update --init sshfs`.
+WinFsp is not needed to build SSHFS-Win, but it is needed to run it.
 
 ## License
 
 SSHFS-Win uses the same license as SSHFS, which is GPLv2+. It interfaces with WinFsp which is GPLv3 with a FLOSS exception.
 
-It also packages the following components:
+It also includes the following components:
 
-- Cygwin: LGPLv3
-- GLib2: LGPLv2
-- SSH: "all components are under a BSD licence, or a licence more free than that"
+- [cgofuse](https://github.com/winfsp/cgofuse): MIT
+- [ssh_config](https://github.com/kevinburke/ssh_config): MIT
+- [sftp](https://github.com/pkg/sftp): BSD 2-clause
+- [fs](https://github.com/kr/fs): BSD 3-clause
+- [Go](https://go.dev) and its `x/crypto`, `x/sys` and `x/term` packages: BSD 3-clause
