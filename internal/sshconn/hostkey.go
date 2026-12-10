@@ -144,19 +144,12 @@ func confinedKnownHosts(home, file string) (ssh.HostKeyCallback, error) {
 	}
 	// Package knownhosts only reads files by name, and opening the user's
 	// file by name again would defeat the check. Give it a private copy.
-	tmp, err := os.CreateTemp("", "sshfs-known-hosts-")
+	tmp, remove, err := confine.PrivateCopy(data)
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return nil, err
-	}
-	return knownhosts.New(tmp.Name())
+	defer remove()
+	return knownhosts.New(tmp)
 }
 
 // appendKnownHost records a host key. If home is not empty, file must be

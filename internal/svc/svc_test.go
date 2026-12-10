@@ -70,6 +70,7 @@ func TestBuildArgsFull(t *testing.T) {
 		"-oreply_timeout=60", "-oreconnect_delay=5", "-oreconnect",
 		"-ouid=1001,gid=513",
 		"-opassword_stdin,password_stdout",
+		`-oPreferredAuthentications=keyboard-interactive\,password`,
 		`-osshfs_win_home=C:\\Users\\bob`,
 		`-oUserKnownHostsFile=C:\\Users\\bob\\.ssh\\known_hosts`,
 		"-F", `C:\Users\bob\.ssh\config`,
@@ -220,5 +221,39 @@ func TestAliasIdentityFile(t *testing.T) {
 	if cfg.HomeDir != home || p.Host != "real" || p.User != "cfguser" ||
 		!reflect.DeepEqual(p.IdentityFiles, []string{filepath.Join(home, ".ssh", "special")}) {
 		t.Errorf("home %q, params %+v", cfg.HomeDir, p)
+	}
+}
+
+// Password mode does not try keys, unless the extra options say so.
+func TestPasswordModeMethods(t *testing.T) {
+	for _, c := range []struct {
+		extra []string
+		want  []string
+	}{
+		{nil, []string{"keyboard-interactive", "password"}},
+		{[]string{`-oPreferredAuthentications=publickey\,password`}, []string{"publickey", "password"}},
+	} {
+		args, err := BuildArgs(append([]string{`\sshfs\u@host`, "X:", "bob"}, c.extra...), testEnv(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := opts.Parse(args, `C:\nowhere`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.HomeDir = t.TempDir()
+		cfg.SSHConfigFile = ""
+		p, err := sshconn.Resolve(cfg, cfg.HomeDir, "SYSTEM", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !cfg.PasswordStdin || !cfg.PasswordStdout || len(cfg.FuseArgs) == 0 || !reflect.DeepEqual(p.Methods, c.want) {
+			t.Errorf("methods %q, want %q", p.Methods, c.want)
+		}
+		for _, a := range cfg.FuseArgs {
+			if strings.Contains(a, "password") {
+				t.Errorf("%q passed to WinFsp-FUSE", a)
+			}
+		}
 	}
 }
