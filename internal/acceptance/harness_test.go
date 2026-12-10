@@ -21,6 +21,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var isolatedHome string
+
+func hasEnv(env []string, name string) bool {
+	for _, e := range env {
+		if strings.HasPrefix(strings.ToUpper(e), name+"=") {
+			return true
+		}
+	}
+	return false
+}
+
 var (
 	binDir      string // directory with the freshly built sshfs.exe and sshfs-win.exe
 	sshfsExe    string
@@ -37,6 +48,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binDir = dir
+	isolatedHome, _ = os.MkdirTemp("", "sshfs-acc-home-")
 	goBin := filepath.Join(runtime.GOROOT(), "bin", "go.exe")
 	for _, name := range []string{"sshfs", "sshfs-win"} {
 		out := filepath.Join(dir, name+".exe")
@@ -52,6 +64,7 @@ func TestMain(m *testing.M) {
 	sshfsWinExe = filepath.Join(dir, "sshfs-win.exe")
 	code := m.Run()
 	os.RemoveAll(dir)
+	os.RemoveAll(isolatedHome)
 	os.Exit(code)
 }
 
@@ -101,6 +114,10 @@ func startProc(t *testing.T, exe, stdin string, env []string, args ...string) *p
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
 	p := &proc{t: t, cmd: cmd, Stdout: &syncBuf{}, Stderr: &syncBuf{}, done: make(chan struct{}), start: time.Now()}
 	cmd.Stdout, cmd.Stderr = p.Stdout, p.Stderr
+	if !hasEnv(env, "USERPROFILE") {
+		// never read or write the real user profile (.ssh)
+		env = append(append([]string(nil), env...), "USERPROFILE="+isolatedHome, "HOME="+isolatedHome)
+	}
 	cmd.Env = append(os.Environ(), env...)
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -317,4 +334,14 @@ func withTimeout(t *testing.T, d time.Duration, what string, f func()) {
 	case <-ctx.Done():
 		t.Fatalf("%s did not return within %v", what, d)
 	}
+}
+
+// psQuery runs a PowerShell snippet and returns its output.
+func psQuery(t *testing.T, script string) string {
+	t.Helper()
+	out, err := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script).Output()
+	if err != nil {
+		t.Fatalf("powershell: %v", err)
+	}
+	return string(out)
 }

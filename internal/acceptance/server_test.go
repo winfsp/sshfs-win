@@ -459,3 +459,46 @@ func (u *openUpgrader) Close() error {
 	u.pr.Close()
 	return u.Channel.Close()
 }
+
+// BlackHole takes the server down and puts a listener on the same port that
+// accepts TCP connections and never answers: the host is reachable but
+// connection attempts only end by their timeout. It returns a function that
+// ends the black hole (the real server is restarted by Restart afterwards).
+func (s *server) BlackHole() (end func()) {
+	s.Stop()
+	s.stall.Store(false)
+	var l net.Listener
+	var err error
+	for i := 0; i < 50; i++ {
+		l, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", s.Port))
+		if err == nil {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err != nil {
+		s.t.Fatalf("black hole listen: %v", err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			s.accepted.Add(1)
+			mu.Lock()
+			conns = append(conns, c)
+			mu.Unlock()
+		}
+	}()
+	return func() {
+		l.Close()
+		mu.Lock()
+		for _, c := range conns {
+			c.Close()
+		}
+		mu.Unlock()
+	}
+}

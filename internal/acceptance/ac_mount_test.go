@@ -572,3 +572,38 @@ func TestAC22_MountpointForms(t *testing.T) {
 		}
 	}
 }
+
+// AC-11: Ctrl-Break at different moments after the start (the Ctrl handler
+// is registered at several points in time) with and without a request stuck
+// on a dead server; every case ends within 5 seconds.
+func TestAC11_CtrlBreakTimings(t *testing.T) {
+	needMount(t)
+	for _, dead := range []bool{false, true} {
+		for _, after := range []time.Duration{0, 500 * time.Millisecond, 3 * time.Second, 10 * time.Second} {
+			for rep := 0; rep < 2; rep++ {
+				name := fmt.Sprintf("dead=%v/after=%v/rep=%d", dead, after, rep)
+				t.Run(name, func(t *testing.T) {
+					s := startServer(t, 1001)
+					s.FS.PutFile("/home/test/a.txt", []byte("a"), 0o644, 1001)
+					m := mount(t, s, "", "-oServerAliveInterval=0,reply_timeout=0")
+					if left := after - time.Since(m.start); left > 0 {
+						time.Sleep(left)
+					}
+					if dead {
+						s.stall.Store(true)
+						go os.ReadFile(m.Path("a.txt"))
+						go os.Stat(m.Path("other.txt"))
+						time.Sleep(300 * time.Millisecond)
+					}
+					t0 := time.Now()
+					m.CtrlBreak()
+					if !m.Wait(5 * time.Second) {
+						t.Fatalf("still running 5s after Ctrl-Break (%.1fs after the start)", time.Since(m.start).Seconds())
+					}
+					t.Logf("ended %v after Ctrl-Break (sent %.1fs after start), exit %d", time.Since(t0).Round(time.Millisecond), t0.Sub(m.start).Seconds(), m.exit)
+					s.stall.Store(false)
+				})
+			}
+		}
+	}
+}
