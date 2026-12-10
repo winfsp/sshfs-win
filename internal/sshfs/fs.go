@@ -543,10 +543,23 @@ func (fs *FS) Mkdir(p string, mode uint32) int {
 
 // Unlink removes a file.
 func (fs *FS) Unlink(p string) int {
-	return errno(fs.do(p, func(c *sftp.Client, gen uint64, rp string) error {
+	isDir := false
+	err := fs.do(p, func(c *sftp.Client, gen uint64, rp string) error {
+		// sftp.Client.Remove would remove an empty directory.
+		st, err := c.Lstat(rp)
+		if err != nil {
+			return err
+		}
+		if isDir = st.IsDir(); isDir {
+			return nil
+		}
 		fs.cache.invalidateEntry(rp)
 		return c.Remove(rp)
-	}))
+	})
+	if err == nil && isDir {
+		return -fuse.EISDIR
+	}
+	return errno(err)
 }
 
 // Rmdir removes an empty directory.

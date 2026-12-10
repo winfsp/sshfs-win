@@ -168,6 +168,9 @@ func TestFileOperations(t *testing.T) {
 	if got := list(t, fs, "/d"); len(got) != 0 {
 		t.Fatalf("Readdir after unlink: %q", got)
 	}
+	if e := fs.Unlink("/d"); e != -fuse.EISDIR {
+		t.Fatalf("Unlink of a directory: %d", e)
+	}
 	if e := fs.Rmdir("/d"); e != 0 {
 		t.Fatalf("Rmdir: %d", e)
 	}

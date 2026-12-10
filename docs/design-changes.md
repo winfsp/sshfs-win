@@ -124,7 +124,7 @@ HostName string // -oHostName
 ### 已知限制（交由 tester 評估是否構成 bug）
 
 - 連線在 `ReadAt` 進行中斷掉時，pkg/sftp 可能把失敗回報為 `io.EOF`，`Read` 會把它當成正常短讀。
-- `Unlink` 使用 `sftp.Remove`，對目錄會退而刪除目錄。
+- `Unlink` 使用 `sftp.Remove`，對目錄會退而刪除目錄。（BUG-4，已修正：先以 Lstat 判斷，目錄回 EISDIR。）
 - svc 模式下，`~/.ssh/config` 的 `Include` 會相對於 LocalSystem 的家目錄解析。
 - `Readdir` 對 `.` 與 `..` 不帶屬性，WinFsp 會另外查詢。
 
