@@ -57,12 +57,49 @@ cgofuse 在 Windows 上不攔截訊號，由 WinFsp 的 `fuse_main_real` 安裝�
 
 `go.mod` 宣告 `go 1.26`，因為目前的 `x/crypto`、`x/sys`、`x/term` 需要它。
 
+## 修訂 2（建置輸出位置）
+
+### C-8 build.ps1 的目錄與版本規則（補充 2 節）
+
+- 暫存目錄：`.build\x64-go\root`（內含 `bin\sshfs-win.exe`、`bin\sshfs.exe`）與 `.build\x64-go\wix`。不使用 `.build\x64\root`，那裡留有舊的 Cygwin 檔案，`heat` 會把它們掃進 MSI。
+- MSI 輸出：`.build\x64\dist\sshfs-win-<版本>-x64.msi`。
+- 版本號：`4.0.<yy><ddd>`（年份後兩碼加一年中的第幾天，算法與舊 Makefile 相同，主版號改為 4.0）。
+- 不刪除、不覆寫 `.build\x64` 下既有的檔案。舊的 `sshfs-win-3.7.26338-x64.msi` 留作測試對照。
+- WiX 位置：依序使用參數 `-WixDir`、環境變數 `WIX`、PATH 上的 `candle.exe`；都沒有時略過 MSI 並說明。腳本內不寫死任何這台機器專屬的路徑。
+- 不做簽章。
+
+## 修訂 3（remote 套件，developer 實作時提出）
+
+### C-9 keepalive 判定規則（取代 3.6 節 keepalive goroutine 的計數規則）
+
+原本「每個間隔沒回應就累計一次」的做法，最壞情況要 `Interval × (CountMax+1)` 才判定斷線，達不到 AC-12 的 `Interval × CountMax + 5 秒`。改為：
+
+- 每個間隔送一次 keepalive，同時最多只有一個尚未回應的 keepalive。
+- 每秒檢查一次。下列兩個條件同時成立時關閉底層連線：
+  1. 已經 `Interval × CountMax` 沒有收到任何資料（依 `watchconn` 記錄的最後收到資料時間）。
+  2. 有一個 keepalive 已送出至少 `min(Interval, 5 秒)` 仍未回應。
+- 條件 2 是為了避免 `CountMax=1` 時，閒置但健康的連線被誤判。
+
+### C-10 io.EOF 的處理（補充 3.6、3.7 節）
+
+`Manager.Do` 把 `io.EOF`、`io.ErrUnexpectedEOF` 視為連線已斷的規則不變。`FS.Read` 必須在傳給 `Do` 的函式內部就把 `File.ReadAt` 回傳的 `io.EOF` 轉成正常的短讀（回傳 nil 與已讀位元組數），不讓讀到檔尾的 `io.EOF` 傳到 `Do`。其他會在正常情況下回傳 `io.EOF` 的呼叫同樣要在函式內部處理掉。
+
+### C-11 HostName 欄位（補充 3.2 節）
+
+`opts.Config` 增加：
+
+```go
+HostName string // -oHostName
+```
+
+`-oUser` 寫入 `Config.User`；遠端參數有 `user@` 時以它為準，不論兩者出現的順序。
+
 ## 環境記錄
 
 | 項目 | 狀態 |
 |---|---|
 | Go | go1.27.5 windows/amd64，位於 `C:\Program Files\Go\bin\go.exe`，不在 PATH 上，要用完整路徑呼叫 |
 | WinFsp | 2025（2.1.25156），`C:\Program Files (x86)\WinFsp\`，DLL 在 `bin\winfsp-x64.dll` |
-| WiX | 未安裝。`build.ps1` 略過 MSI；AC-16 無法在這台機器驗證 |
+| WiX | 3.14，位於 `C:\tools\wix314\bin`。在這台機器建置時用 `build.ps1 -WixDir C:\tools\wix314` |
 | cgofuse | v1.6.0 |
 | kevinburke/ssh_config | v1.6.0；`Decode` 後的 `(*Config).Get` 在未設定時回傳空字串 |
