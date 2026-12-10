@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -201,5 +202,39 @@ func TestRelPath(t *testing.T) {
 		if got := relPath(c[0], c[1]); got != c[2] {
 			t.Errorf("relPath(%q, %q) = %q, want %q", c[0], c[1], got, c[2])
 		}
+	}
+}
+
+// delay_connect: what WinFsp-FUSE asks while mounting must not connect.
+func TestDelayConnectOfflineRoot(t *testing.T) {
+	dials := 0
+	m := remote.NewManager(func(context.Context, func(net.Conn) net.Conn) (*ssh.Client, error) {
+		dials++
+		return nil, errors.New("offline")
+	}, remote.Options{Reconnect: true})
+	first := 0
+	m.OnFirstConnect(func(error) { first++ })
+	fs := New(m, Options{DelayConnect: true})
+	defer fs.Destroy()
+
+	var sv fuse.Statfs_t
+	if e := fs.Statfs("/", &sv); e != 0 || sv.Frsize != 512 || sv.Namemax != 255 {
+		t.Errorf("Statfs: %d %+v", e, sv)
+	}
+	for _, p := range []string{"/", "/."} {
+		var st fuse.Stat_t
+		if e := fs.Getattr(p, &st, noFH); e != 0 || st.Mode&fuse.S_IFMT != fuse.S_IFDIR {
+			t.Errorf("Getattr %s: %d %+v", p, e, st)
+		}
+	}
+	if e, _ := fs.Readlink("/"); e != -fuse.EINVAL {
+		t.Errorf("Readlink: %d", e)
+	}
+	if dials != 0 || first != 0 {
+		t.Errorf("connected while mounting: %d dials", dials)
+	}
+	var st fuse.Stat_t
+	if e := fs.Getattr("/x", &st, noFH); e != -fuse.EIO || dials != 1 || first != 1 {
+		t.Errorf("Getattr /x: %d, %d dials, reported %d times", e, dials, first)
 	}
 }

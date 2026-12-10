@@ -215,3 +215,33 @@ func TestReplyTimeoutAndKeepalive(t *testing.T) {
 		m.Close()
 	}
 }
+
+// Close must end operations that wait for a server that does not answer, and
+// connection attempts.
+func TestCloseUnblocks(t *testing.T) {
+	s := newSFTPServer(t)
+	m := NewManager(s.dial, Options{Reconnect: true})
+	if err := m.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	s.stall.Store(true)
+	defer s.stall.Store(false)
+	dialing := NewManager(func(ctx context.Context, wrap func(net.Conn) net.Conn) (*ssh.Client, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}, Options{Reconnect: true})
+	for _, m := range []*Manager{m, dialing} {
+		done := make(chan error, 1)
+		go func() { done <- stat(m) }()
+		time.Sleep(200 * time.Millisecond)
+		m.Close()
+		select {
+		case err := <-done:
+			if !errors.Is(err, ErrDisconnected) {
+				t.Errorf("got %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("still blocked after Close")
+		}
+	}
+}

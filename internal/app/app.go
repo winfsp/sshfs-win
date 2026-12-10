@@ -177,6 +177,7 @@ func Run(args []string, stdio Stdio) int {
 		TransformSymlinks: cfg.TransformSymlinks,
 		DirCache:          cfg.DirCache,
 		DCacheTimeout:     cfg.DCacheTimeout,
+		DelayConnect:      cfg.DelayConnect,
 		Logf:              logf,
 	})
 
@@ -214,11 +215,16 @@ func Run(args []string, stdio Stdio) int {
 	host.SetCapReaddirPlus(true)
 	host.SetCapCaseInsensitive(false)
 
+	// Unmounting waits for pending file system operations; close the
+	// connection first so that they do not wait for the server.
+	fs.OnInit = func() { onConsoleStop(m.Close) }
+
 	sigc := make(chan os.Signal, 1)
 	signal.Notify(sigc, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigc)
 	go func() {
 		for range sigc {
+			m.Close()
 			if !host.Unmount() {
 				// not mounted yet (or already gone)
 				os.Exit(1)

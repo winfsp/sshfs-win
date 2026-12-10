@@ -26,6 +26,7 @@ type Options struct {
 	FollowSymlinks, TransformSymlinks bool
 	DirCache                          bool
 	DCacheTimeout                     time.Duration
+	DelayConnect                      bool // do not connect just to mount
 	Logf                              func(string, ...any)
 }
 
@@ -36,6 +37,9 @@ type FS struct {
 	// CallerIDs returns the uid and gid of the process doing the current
 	// operation. Tests may replace it; the default calls fuse.Getcontext.
 	CallerIDs func() (uid, gid uint32)
+
+	// OnInit, if not nil, is called when the file system is being mounted.
+	OnInit func()
 
 	m       *remote.Manager
 	o       Options
@@ -187,6 +191,26 @@ func (fs *FS) stat(c *sftp.Client, rp string) (os.FileInfo, error) {
 	return c.Lstat(rp)
 }
 
+// Init is called when the file system is being mounted.
+func (fs *FS) Init() {
+	if fs.OnInit != nil {
+		fs.OnInit()
+	}
+}
+
+// offlineRoot reports whether p is the root directory and must be answered
+// without connecting. While mounting, WinFsp-FUSE calls statfs("/"),
+// getattr("/"), readlink("/") and getattr("/."), and the mount fails if one
+// of the first two does. With delay_connect that must not depend on the
+// server.
+func (fs *FS) offlineRoot(p string) bool {
+	return fs.o.DelayConnect && (p == "/" || p == "/.") && !fs.m.EverConnected()
+}
+
+// defaultStatfs are the numbers upstream uses when the server has none.
+var defaultStatfs = fuse.Statfs_t{Bsize: 512, Frsize: 512,
+	Blocks: 999999999 * 2, Bfree: 999999999 * 2, Bavail: 999999999 * 2, Namemax: 255}
+
 // Destroy is called when the file system is unmounted.
 func (fs *FS) Destroy() {
 	fs.m.Close()
@@ -194,15 +218,18 @@ func (fs *FS) Destroy() {
 
 // Statfs returns file system statistics.
 func (fs *FS) Statfs(p string, st *fuse.Statfs_t) int {
+	if fs.offlineRoot(p) {
+		*st = defaultStatfs
+		return 0
+	}
 	return errno(fs.do("/", func(c *sftp.Client, gen uint64, rp string) error {
 		v, err := c.StatVFS(rp)
 		if err != nil {
 			if isTransportErr(err) {
 				return err
 			}
-			// server without statvfs@openssh.com: same numbers as upstream
-			*st = fuse.Statfs_t{Bsize: 512, Frsize: 512,
-				Blocks: 999999999 * 2, Bfree: 999999999 * 2, Bavail: 999999999 * 2, Namemax: 255}
+			// server without statvfs@openssh.com
+			*st = defaultStatfs
 			return nil
 		}
 		*st = fuse.Statfs_t{
@@ -226,6 +253,12 @@ func isTransportErr(err error) bool {
 
 // Getattr returns file attributes.
 func (fs *FS) Getattr(p string, st *fuse.Stat_t, fh uint64) int {
+	if fs.offlineRoot(p) {
+		now := fuse.Now()
+		*st = fuse.Stat_t{Mode: fuse.S_IFDIR | 0o755, Nlink: 2, Blksize: 4096,
+			Atim: now, Mtim: now, Ctim: now, Birthtim: now}
+		return 0
+	}
 	if rp, ok := fs.remotePath(p); ok {
 		if cached, ok := fs.cache.getAttr(rp); ok {
 			*st = cached
@@ -602,6 +635,9 @@ func (fs *FS) Utimens(p string, tmsp []fuse.Timespec) int {
 
 // Readlink reads a symbolic link.
 func (fs *FS) Readlink(p string) (int, string) {
+	if fs.offlineRoot(p) {
+		return -fuse.EINVAL, "" // a directory
+	}
 	var target string
 	err := fs.do(p, func(c *sftp.Client, gen uint64, rp string) error {
 		t, err := c.ReadLink(rp)
