@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/kevinburke/ssh_config"
 
+	"github.com/winfsp/sshfs-win/internal/confine"
 	"github.com/winfsp/sshfs-win/internal/opts"
 	"github.com/winfsp/sshfs-win/internal/pathconv"
 )
@@ -18,14 +20,35 @@ import (
 var defaultMethods = []string{"publickey", "keyboard-interactive", "password"}
 
 // loadSSHConfig reads an ssh config file. A missing file is not an error;
-// a file that cannot be parsed is reported through warnf and ignored.
-func loadSSHConfig(file string, warnf func(string, ...any)) *ssh_config.Config {
-	data, err := os.ReadFile(file)
+// a file that cannot be parsed is reported through warnf and ignored. If
+// confineTo is not empty, the file must be inside that directory.
+func loadSSHConfig(file, confineTo string, warnf func(string, ...any)) *ssh_config.Config {
+	var data []byte
+	var err error
+	if confineTo != "" {
+		data, err = confine.ReadFile(confineTo, file)
+	} else {
+		data, err = os.ReadFile(file)
+	}
+	if errors.Is(err, confine.ErrOutside) {
+		if warnf != nil {
+			warnf("%s: outside the user's profile, ignored", file)
+		}
+		return nil
+	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) && warnf != nil {
 			warnf("%s: cannot read the ssh config file: %v", file, err)
 		}
 		return nil
+	}
+	if confineTo != "" {
+		// The package opens included files by itself while parsing, so
+		// they cannot be confined.
+		var found bool
+		if data, found = removeIncludes(data); found && warnf != nil {
+			warnf("%s: Include is not supported here, ignored", file)
+		}
 	}
 	cfg, err := ssh_config.Decode(bytes.NewReader(data))
 	if err != nil {
@@ -35,6 +58,24 @@ func loadSSHConfig(file string, warnf func(string, ...any)) *ssh_config.Config {
 		return nil
 	}
 	return cfg
+}
+
+// removeIncludes blanks every line that package ssh_config could take for an
+// Include directive. A keyword can only start at the beginning of a line,
+// after characters that are not letters.
+func removeIncludes(data []byte) (out []byte, found bool) {
+	lines := strings.Split(string(data), "\n")
+	for i, l := range lines {
+		if strings.HasPrefix(strings.TrimLeft(l, " \t\r"), "#") {
+			continue
+		}
+		key := strings.TrimLeftFunc(l, func(r rune) bool { return !unicode.IsLetter(r) })
+		if strings.HasPrefix(strings.ToLower(key), "include") {
+			lines[i] = ""
+			found = true
+		}
+	}
+	return []byte(strings.Join(lines, "\n")), found
 }
 
 func unquote(s string) string {
@@ -47,7 +88,14 @@ func unquote(s string) string {
 
 // Resolve applies the ssh config file and the defaults, turning an
 // opts.Config into Params. warnf receives warnings and becomes Params.Warnf.
+//
+// When cfg.HomeDir is set (svc mode, see package confine) the config file, the
+// keys and the known_hosts file must be inside it, except for a key or
+// known_hosts file that was given on the command line.
 func Resolve(cfg *opts.Config, home, currentUser string, warnf func(string, ...any)) (Params, error) {
+	if cfg.HomeDir != "" {
+		home = cfg.HomeDir
+	}
 	p := Params{
 		Warnf:          warnf,
 		HostKey:        cfg.HostKey,
@@ -56,13 +104,14 @@ func Resolve(cfg *opts.Config, home, currentUser string, warnf func(string, ...a
 		Kex:            cfg.Kex,
 		HostKeyAlgos:   cfg.HostKeyAlgos,
 		ConnectTimeout: cfg.ConnectTimeout,
+		HomeDir:        cfg.HomeDir,
 	}
 
 	cfgFile := cfg.SSHConfigFile
 	if cfgFile == "" {
 		cfgFile = filepath.Join(home, ".ssh", "config")
 	}
-	sc := loadSSHConfig(cfgFile, warnf)
+	sc := loadSSHConfig(cfgFile, cfg.HomeDir, warnf)
 	alias := cfg.Host
 	get := func(key string) string {
 		if sc == nil {
@@ -118,6 +167,7 @@ func Resolve(cfg *opts.Config, home, currentUser string, warnf func(string, ...a
 		p.IdentityFiles = cfg.IdentityFiles
 		p.ExplicitKeys = true
 	default:
+		p.ConfineKeys = cfg.HomeDir != ""
 		var files []string
 		if sc != nil {
 			all, _ := sc.GetAll(alias, "IdentityFile")
@@ -135,11 +185,14 @@ func Resolve(cfg *opts.Config, home, currentUser string, warnf func(string, ...a
 		}
 	}
 
-	// known_hosts
+	// known_hosts; svc mode names the default explicitly
+	defaultKnownHosts := filepath.Join(home, ".ssh", "known_hosts")
 	p.KnownHostsFile = cfg.KnownHostsFile
 	if p.KnownHostsFile == "" {
-		p.KnownHostsFile = filepath.Join(home, ".ssh", "known_hosts")
+		p.KnownHostsFile = defaultKnownHosts
 	}
+	p.ConfineKnownHosts = cfg.HomeDir != "" &&
+		strings.EqualFold(filepath.Clean(p.KnownHostsFile), filepath.Clean(defaultKnownHosts))
 
 	// authentication methods
 	base := defaultMethods

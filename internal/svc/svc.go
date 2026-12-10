@@ -203,14 +203,10 @@ func BuildArgs(argv []string, env Env) ([]string, error) {
 		args = append(args, "-opassword_stdin,password_stdout")
 	} else {
 		args = append(args, "-oPreferredAuthentications=publickey")
-		if found {
-			for _, k := range []string{"id_rsa", "id_ecdsa", "id_ed25519"} {
-				args = append(args, "-oIdentityFile="+escape(joinPath(user.Home, `.ssh\`+k)))
-			}
-		}
 	}
 
 	if found {
+		args = append(args, "-osshfs_win_home="+escape(user.Home))
 		args = append(args, "-oUserKnownHostsFile="+escape(joinPath(user.Home, `.ssh\known_hosts`)))
 		if cfgFile := joinPath(user.Home, `.ssh\config`); env.FileExists != nil && env.FileExists(cfgFile) {
 			args = append(args, "-F", cfgFile)

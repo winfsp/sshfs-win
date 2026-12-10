@@ -108,6 +108,9 @@ func Run(args []string, stdio Stdio) int {
 	}
 
 	// 2. ssh parameters
+	if cfg.HomeDir != "" {
+		home = cfg.HomeDir // svc mode: the local user's, not LocalSystem's
+	}
 	p, err := sshconn.Resolve(cfg, home, CurrentUser(), func(format string, a ...any) {
 		printf(format, a...)
 	})

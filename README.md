@@ -138,7 +138,9 @@ SSHFS-Win reads `~/.ssh/config` of the local Windows user (or the file given wit
 - `Port`
 - `IdentityFile`
 
-Command line options take precedence over the file. The `sshfs.k` and `sshfs.kr` prefixes pass their keys as command line options, so `IdentityFile` in the file currently has no effect for them.
+Command line options take precedence over the file. The default keys are only used if neither specifies `IdentityFile`.
+
+For mapped network drives the file, the private keys it names and `known_hosts` must be inside the profile directory of the local Windows user, because the file system runs as LocalSystem. Links (junctions and symbolic links) must not lead out of the profile, and junctions and absolute symbolic links are never followed. `Include` is ignored.
 
 If the file cannot be parsed, SSHFS-Win prints a warning and ignores the whole file. This includes `Match` blocks with criteria that are not supported, such as `Match exec`.
 

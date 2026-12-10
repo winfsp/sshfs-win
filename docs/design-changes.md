@@ -126,6 +126,18 @@ HostName string // -oHostName
 - svc 模式下，`~/.ssh/config` 的 `Include` 會相對於 LocalSystem 的家目錄解析。
 - `Readdir` 對 `.` 與 `..` 不帶屬性，WinFsp 會另外查詢。
 
+## 修訂 5
+
+C-16 svc 模式的家目錄（修改 3.2、3.4、3.5、4.1 節）
+- BuildArgs 不再傳三個預設 IdentityFile，改傳內部選項 `-osshfs_win_home=<Home>`（只在查得到使用者時，值照常跳脫）。opts.Config 增加 `HomeDir string`。
+- app.Run 把有效家目錄定為 `cfg.HomeDir`，空的才用行程的家目錄；Resolve 的 home 與設定檔中 `~` 的展開都用它。優先順序維持命令列 → 設定檔 → Home\.ssh 三個預設金鑰，預設金鑰不存在時不警告。
+
+C-17 svc 模式以 LocalSystem 執行時的讀寫範圍（補充 NFR-3、FR-6）
+- 原因：行程以 LocalSystem 執行，而設定檔與 .ssh 目錄由一般使用者控制。使用者可用 `IdentityFile C:\Users\<別人>\.ssh\id_rsa`，或在自己的 .ssh 放 junction／symlink，讓行程替他讀別人的私鑰，或以 SYSTEM 身分寫到別處。
+- 規則：HomeDir 非空時，ssh 設定檔、私鑰、known_hosts 的最終路徑都必須在 HomeDir 之下。做法是先開檔，再對該 handle 取 GetFinalPathNameByHandle，與 HomeDir 的最終路徑比對（不分大小寫、以路徑分隔字元為界），之後只用同一個 handle 讀寫，不重新以路徑開檔。新建 known_hosts 或目錄前，先用同樣方式檢查已存在的最近上層目錄，建立後、寫入前再檢查 handle。
+- 命令列明確給的 IdentityFile、UserKnownHostsFile（管理員寫在登錄 CommandLine 的額外選項）不受限；BuildArgs 自己產生的 -F 與 known_hosts 要受限。
+- 違反時：私鑰略過並警告 `sshfs: <路徑>: outside the user's profile, ignored`；設定檔同樣警告並當作沒有；known_hosts 拒絕連線。設定檔的 Include 在此模式下不得讀取 HomeDir 以外的檔案，套件做不到就停用 Include 並警告。
+
 ## 環境記錄
 
 | 項目 | 狀態 |

@@ -2,9 +2,14 @@ package svc
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/winfsp/sshfs-win/internal/opts"
+	"github.com/winfsp/sshfs-win/internal/sshconn"
 )
 
 func testEnv(creds uint32) Env {
@@ -65,6 +70,7 @@ func TestBuildArgsFull(t *testing.T) {
 		"-oreply_timeout=60", "-oreconnect_delay=5", "-oreconnect",
 		"-ouid=1001,gid=513",
 		"-opassword_stdin,password_stdout",
+		`-osshfs_win_home=C:\\Users\\bob`,
 		`-oUserKnownHostsFile=C:\\Users\\bob\\.ssh\\known_hosts`,
 		"-F", `C:\Users\bob\.ssh\config`,
 		"-osshfs_win_default_user=bob",
@@ -124,7 +130,7 @@ func TestBuildArgsKeyAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"-oPreferredAuthentications=publickey",
-		`-oIdentityFile=C:\\Users\\bob\\.ssh\\id_rsa`, `-oIdentityFile=C:\\Users\\bob\\.ssh\\id_ed25519`} {
+		`-osshfs_win_home=C:\\Users\\bob`} {
 		if !has(args, s) {
 			t.Errorf("missing %s in %q", s, args)
 		}
@@ -144,7 +150,7 @@ func TestBuildArgsKeyAuth(t *testing.T) {
 		}
 	}
 	for _, a := range args {
-		if strings.HasPrefix(a, "-oIdentityFile") || a == "-F" || strings.HasPrefix(a, "-osshfs_win_default_user") {
+		if strings.HasPrefix(a, "-oIdentityFile") || a == "-F" || strings.HasPrefix(a, "-osshfs_win_") {
 			t.Errorf("unexpected %s", a)
 		}
 	}
@@ -188,5 +194,31 @@ func TestBuildArgsLongPrefix(t *testing.T) {
 	}
 	if r, _ := remoteOf(args); r != "u@h:"+long {
 		t.Errorf("remote truncated: %d", len(r))
+	}
+}
+
+// US-8: the key of an alias in the user's ssh config file is used.
+func TestAliasIdentityFile(t *testing.T) {
+	home := t.TempDir()
+	os.Mkdir(filepath.Join(home, ".ssh"), 0o700)
+	os.WriteFile(filepath.Join(home, ".ssh", "config"), []byte("Host alias\n  HostName real\n  User cfguser\n  IdentityFile ~/.ssh/special\n"), 0o600)
+	env := testEnv(1)
+	env.LookupUser = func(string) (UserInfo, bool) { return UserInfo{UID: 1, GID: 2, Home: home, Name: "bob"}, true }
+	env.FileExists = func(string) bool { return true }
+	args, err := BuildArgs([]string{`\sshfs.k\alias`, "X:", "bob"}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := opts.Parse(args, `C:\nowhere`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := sshconn.Resolve(cfg, cfg.HomeDir, "SYSTEM", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HomeDir != home || p.Host != "real" || p.User != "cfguser" ||
+		!reflect.DeepEqual(p.IdentityFiles, []string{filepath.Join(home, ".ssh", "special")}) {
+		t.Errorf("home %q, params %+v", cfg.HomeDir, p)
 	}
 }
