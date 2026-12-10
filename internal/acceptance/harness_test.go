@@ -185,14 +185,21 @@ func runExe(t *testing.T, timeout time.Duration, exe, stdin string, args ...stri
 
 // freeDrive returns an unused drive letter such as "Y:". It never returns
 // Z:, G: or C: (in use on the test machine).
+var driveNext int
+
 func freeDrive(t *testing.T) string {
 	t.Helper()
 	mask, err := windows.GetLogicalDrives()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, l := range "YXWVUTSRQPON" {
+	// rotate through the letters: a letter that was just unmounted may still be
+	// defined for a moment (STATUS_OBJECT_NAME_COLLISION)
+	letters := "YXWVUTSRQPON"
+	for i := 0; i < len(letters); i++ {
+		l := rune(letters[(driveNext+i)%len(letters)])
 		if mask&(1<<uint(l-'A')) == 0 {
+			driveNext = (driveNext + i + 1) % len(letters)
 			return string(l) + ":"
 		}
 	}
