@@ -94,6 +94,38 @@ HostName string // -oHostName
 
 `-oUser` 寫入 `Config.User`；遠端參數有 `user@` 時以它為準，不論兩者出現的順序。
 
+## 修訂 4（developer 完成實作時回報，team lead 接受）
+
+### C-12 作廢連線的關閉順序（修改 3.6 節「作廢」）
+
+伺服器停止回應時 `sftp.Client.Close()` 會卡在等待它的接收迴圈。作廢時先關閉底層網路連線與 SSH client，SFTP client 放到背景關閉。
+
+### C-13 快取失效範圍擴大（修改 3.7 節快取的失效規則）
+
+`Write`、`Truncate`、`Chmod`、`Chown`、`Utimens`、`Release` 除了讓該路徑的屬性失效，也讓上層目錄的清單失效。目錄清單帶有各項目的屬性，不清掉的話列目錄會顯示舊的大小最長 20 秒。
+
+### C-14 選項解析細節（補充 3.2 節）
+
+- `-o` 的值中只有 `\,` 與 `\\` 會被還原，其他反斜線原樣保留，所以 `IdentityFile=C:\Users\...` 不需要跳脫。
+- 轉交給 WinFsp-FUSE 的選項會重新跳脫。
+- 接受 `--debug` 與 `--verbose`。
+- `StrictHostKeyChecking=off` 等同 `no`。
+- `LogLevel=DEBUG`、`DEBUG1` 到 `DEBUG3` 開啟除錯輸出；`VERBOSE` 開啟詳細輸出。
+- `Ciphers`、`MACs`、`KexAlgorithms`、`HostKeyAlgorithms` 接受 OpenSSH 的 `+`、`-`、`^` 前綴。清單中的逗號在 `-o` 內要寫成 `\,`，與上游相同。
+- 掛載點也經過 `pathconv.ToWindows`；`X:` 與 `*` 不受影響。
+- `max_read`、`max_write` 取兩者中較小的非零值作為 SFTP 封包大小上限。
+
+### C-15 delay_connect 略過根目錄檢查（修改 4.1 節步驟 5）
+
+帶 `delay_connect` 時不呼叫 `CheckRoot`，與上游相同。
+
+### 已知限制（交由 tester 評估是否構成 bug）
+
+- 連線在 `ReadAt` 進行中斷掉時，pkg/sftp 可能把失敗回報為 `io.EOF`，`Read` 會把它當成正常短讀。
+- `Unlink` 使用 `sftp.Remove`，對目錄會退而刪除目錄。
+- svc 模式下，`~/.ssh/config` 的 `Include` 會相對於 LocalSystem 的家目錄解析。
+- `Readdir` 對 `.` 與 `..` 不帶屬性，WinFsp 會另外查詢。
+
 ## 環境記錄
 
 | 項目 | 狀態 |
